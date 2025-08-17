@@ -168,8 +168,8 @@ class App(tk.Tk):
         add_group_button.pack(pady=5)
 
         # Botón para asignar la foto seleccionada al grupo
-        assign_button = tk.Button(self, text="Asignar al grupo", command=self.assign_to_selected_group)
-        assign_button.pack(pady=5)
+        self.assign_button = tk.Button(self, text="Asignar al grupo", command=self.assign_to_selected_group, state=tk.DISABLED)
+        self.assign_button.pack(pady=5)
 
     def load_zip(self) -> None:
         """Abre un cuadro de diálogo para seleccionar un ZIP y carga sus contenidos."""
@@ -235,10 +235,20 @@ class App(tk.Tk):
             self.image_panel.configure(image=None)
         # Mostrar descripción
         self.desc_label.configure(text=f"Descripción: {record.description}\nFecha: {record.taken_at}")
+        self._update_assign_button_state()
 
     def on_select_group(self, event) -> None:
-        """Callback para cuando se selecciona un grupo.  Actualmente no hace nada."""
-        pass
+        """Callback para cuando se selecciona un grupo."""
+        self._update_assign_button_state()
+
+    def _update_assign_button_state(self) -> None:
+        """Habilita o deshabilita el botón de asignar según si hay selección."""
+        photo_sel = self.unassigned_list.curselection()
+        group_sel = self.group_list.curselection()
+        if photo_sel and group_sel:
+            self.assign_button.config(state=tk.NORMAL)
+        else:
+            self.assign_button.config(state=tk.DISABLED)
 
     def add_group(self) -> None:
         """Pide al usuario el nombre de un nuevo grupo y lo agrega."""
@@ -271,6 +281,7 @@ class App(tk.Tk):
             self.group_manager.assign_to_group(record, group_name)
             self.refresh_unassigned_list()
             self.refresh_group_list()
+            self._update_assign_button_state()
         except ValueError as e:
             messagebox.showerror("Error", str(e))
 

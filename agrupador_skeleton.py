@@ -339,6 +339,7 @@ class PhotoRecord:
     taken_at: str
     image: Optional[Image.Image] = field(default=None, repr=False)
     location: Optional[str] = None
+    data_manager: 'DataManager' = field(repr=False)
 
     def load_image(self, base_path: str, max_size: int = 512) -> None:
         """Carga la imagen desde disco y ajusta su tamaño para la vista previa.
@@ -426,16 +427,17 @@ class DataManager:
             filename=filename,
             description=description,
             taken_at=taken_at,
-            location=location
+            location=location,
+            data_manager=self
         )
 
 
 class GroupManager:
     """Gestiona los grupos de fotos creados por el usuario."""
 
-    def __init__(self, records: List[PhotoRecord]):
+    def __init__(self):
         self.groups: Dict[str, List[PhotoRecord]] = {}
-        self.unassigned: List[PhotoRecord] = records.copy()
+        self.unassigned: List[PhotoRecord] = []
 
     def add_group(self, name: str) -> None:
         if name not in self.groups:
@@ -458,8 +460,8 @@ class App(tk.Tk):
         self.title("Agrupador de fotos InspectW")
         self.state('zoomed')
 
-        self.data_manager: Optional[DataManager] = None
-        self.group_manager: Optional[GroupManager] = None
+        self.all_data_managers: List[DataManager] = []
+        self.group_manager: GroupManager = GroupManager()
 
         # Widgets de interfaz
         self.create_widgets()
@@ -511,28 +513,28 @@ class App(tk.Tk):
         if not zip_path:
             return
         try:
-            # Limpiar el estado anterior de la interfaz y los datos
+            # Limpiar solo la lista de fotos sin asignar y la vista previa de la imagen
             self.unassigned_list.delete(0, tk.END)
-            self.group_list.delete(0, tk.END)
-            # Limpiar la imagen de forma segura, comprobando si el atributo existe
             if hasattr(self, 'image_panel') and hasattr(self.image_panel, 'image'):
                 self.image_panel.configure(image='')
                 self.image_panel.image = None
             self.desc_label.configure(text="Descripción:")
             self.assign_button.config(state=tk.DISABLED)
 
-            self.data_manager = DataManager(zip_path)
-            self.data_manager.extract_zip()
-            # Cargar imágenes en memoria
-            for record in self.data_manager.records:
-                full_path = self.data_manager.image_paths.get(record.filename)
-                if full_path and os.path.exists(full_path):
-                    record.load_image(os.path.dirname(full_path))
+            new_data_manager = DataManager(zip_path)
+            new_data_manager.extract_zip()
+            self.all_data_managers.append(new_data_manager)
 
-            self.group_manager = GroupManager(self.data_manager.records)
+            # Añadir los nuevos registros a la lista de no asignados del GroupManager
+            for record in new_data_manager.records:
+                self.group_manager.unassigned.append(record)
+                # Cargar imágenes en memoria
+                # The image is loaded when the record is selected in the listbox, not here.
+                # This avoids loading all images from all zips into memory at once.
+
             self.refresh_unassigned_list()
-            self.refresh_group_list()  # Asegura que la lista de grupos se actualice (estará vacía)
-            messagebox.showinfo("Éxito", f"Se cargaron {len(self.data_manager.records)} registros.")
+            self.refresh_group_list()  # Asegura que la lista de grupos se actualice (mostrará los grupos existentes)
+            messagebox.showinfo("Éxito", f"Se cargaron {len(new_data_manager.records)} nuevos registros.")
         except Exception as e:
             messagebox.showerror("Error", str(e))
 

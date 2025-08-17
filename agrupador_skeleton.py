@@ -18,6 +18,7 @@ que añadas la lógica de agrupación y guardado según tus criterios.
 
 import os
 import zipfile
+import shutil
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional
 import tkinter as tk
@@ -41,6 +42,7 @@ class PhotoRecord:
     description: str
     taken_at: str
     image: Optional[Image.Image] = field(default=None, repr=False)
+    location: Optional[str] = None
 
     def load_image(self, base_path: str, max_size: int = 512) -> None:
         """Carga la imagen desde disco y ajusta su tamaño para la vista previa.
@@ -63,23 +65,33 @@ class DataManager:
         self.zip_path = zip_path
         self.temp_dir: Optional[str] = None
         self.records: List[PhotoRecord] = []
+        self.image_paths: Dict[str, str] = {}
 
     def extract_zip(self) -> None:
-        """Extrae el archivo ZIP a un directorio temporal y carga los registros."""
-        # Crear un directorio temporal dentro de la misma carpeta del ZIP
+        """Extrae el archivo ZIP, mapea las rutas de las imágenes y carga los registros."""
         base_name = os.path.splitext(os.path.basename(self.zip_path))[0]
         self.temp_dir = os.path.join(os.path.dirname(self.zip_path), f"{base_name}_extracted")
         os.makedirs(self.temp_dir, exist_ok=True)
         with zipfile.ZipFile(self.zip_path, 'r') as z:
             z.extractall(self.temp_dir)
-        # Después de extraer, cargar los registros desde el archivo de descripciones
+        
+        self._map_image_paths()
+
         desc_path = os.path.join(self.temp_dir, 'descriptions.txt')
         if not os.path.isfile(desc_path):
             raise FileNotFoundError(f"No se encontró el archivo descriptions.txt en {desc_path}")
         self.records = self._parse_descriptions(desc_path)
 
+    def _map_image_paths(self) -> None:
+        """Crea un diccionario que mapea nombres de archivo de imagen a sus rutas completas."""
+        assert self.temp_dir is not None
+        for root, _, files in os.walk(self.temp_dir):
+            for file in files:
+                if file.lower().endswith(('.png', '.jpg', '.jpeg')):
+                    self.image_paths[file] = os.path.join(root, file)
+
     def _parse_descriptions(self, path: str) -> List[PhotoRecord]:
-        """Analiza el archivo descriptions.txt y construye una lista de PhotoRecord."""
+        """Analiza descriptions.txt y construye una lista de PhotoRecord, añadiendo la ubicación."""
         records: List[PhotoRecord] = []
         current_file: Optional[str] = None
         current_desc: str = ''
@@ -89,11 +101,9 @@ class DataManager:
                 line = line.strip()
                 if not line or line.startswith('---'):
                     continue
-                # Si la línea empieza por '[' indica el nombre de la foto
                 if line.startswith('[') and ']' in line:
-                    # Antes de empezar un nuevo registro, guardar el anterior si existe
                     if current_file:
-                        records.append(PhotoRecord(current_file, current_desc, current_taken))
+                        records.append(self._create_record(current_file, current_desc, current_taken))
                     current_file = line.split(']', 1)[1].strip()
                     current_desc = ''
                     current_taken = ''
@@ -101,10 +111,27 @@ class DataManager:
                     current_desc = line.split(':', 1)[1].strip()
                 elif line.startswith('Taken at:'):
                     current_taken = line.split(':', 1)[1].strip()
-        # Guardar el último registro
         if current_file:
-            records.append(PhotoRecord(current_file, current_desc, current_taken))
+            records.append(self._create_record(current_file, current_desc, current_taken))
         return records
+
+    def _create_record(self, filename: str, description: str, taken_at: str) -> PhotoRecord:
+        """Crea un PhotoRecord y le asigna la ubicación de la imagen."""
+        location = None
+        full_path = self.image_paths.get(filename)
+        if full_path:
+            # La ubicación es el nombre de la carpeta padre del archivo
+            location = os.path.basename(os.path.dirname(full_path))
+            # No queremos que la ubicación sea el directorio raíz extraído
+            if location == os.path.basename(self.temp_dir):
+                location = "Raíz"
+
+        return PhotoRecord(
+            filename=filename,
+            description=description,
+            taken_at=taken_at,
+            location=location
+        )
 
 
 class GroupManager:
@@ -171,6 +198,10 @@ class App(tk.Tk):
         self.assign_button = tk.Button(self, text="Asignar al grupo", command=self.assign_to_selected_group, state=tk.DISABLED)
         self.assign_button.pack(pady=5)
 
+        # Botón para guardar los grupos
+        save_button = tk.Button(self, text="Guardar grupos", command=self.save_groups)
+        save_button.pack(pady=5)
+
     def load_zip(self) -> None:
         """Abre un cuadro de diálogo para seleccionar un ZIP y carga sus contenidos."""
         zip_path = filedialog.askopenfilename(title="Seleccione archivo ZIP", filetypes=[('ZIP', '*.zip')])
@@ -180,27 +211,16 @@ class App(tk.Tk):
             self.data_manager = DataManager(zip_path)
             self.data_manager.extract_zip()
             # Cargar imágenes en memoria
-            photos_folder = self._detect_images_folder()
             for record in self.data_manager.records:
-                record.load_image(photos_folder)
-            # Inicializar gestor de grupos
+                full_path = self.data_manager.image_paths.get(record.filename)
+                if full_path and os.path.exists(full_path):
+                    record.load_image(os.path.dirname(full_path))
+
             self.group_manager = GroupManager(self.data_manager.records)
-            # Poblar la lista de sin asignar
             self.refresh_unassigned_list()
             messagebox.showinfo("Éxito", f"Se cargaron {len(self.data_manager.records)} registros.")
         except Exception as e:
             messagebox.showerror("Error", str(e))
-
-    def _detect_images_folder(self) -> str:
-        """Detecta la carpeta que contiene las fotos dentro del directorio extraído."""
-        assert self.data_manager is not None
-        # Buscar la primera subcarpeta no vacía (puede ser un número o 'ubicacion')
-        for name in os.listdir(self.data_manager.temp_dir):
-            path = os.path.join(self.data_manager.temp_dir, name)
-            if os.path.isdir(path):
-                return path
-        # Si no se encuentra, devolver el directorio raíz
-        return self.data_manager.temp_dir
 
     def refresh_unassigned_list(self) -> None:
         """Refresca la lista de fotos sin asignar."""
@@ -233,8 +253,11 @@ class App(tk.Tk):
             self.image_panel.image = photo  # Referencia para evitar GC
         else:
             self.image_panel.configure(image=None)
-        # Mostrar descripción
-        self.desc_label.configure(text=f"Descripción: {record.description}\nFecha: {record.taken_at}")
+        # Mostrar descripción y ubicación
+        desc_text = f"Descripción: {record.description}\nFecha: {record.taken_at}"
+        if record.location:
+            desc_text += f"\nUbicación: {record.location}"
+        self.desc_label.configure(text=desc_text)
         self._update_assign_button_state()
 
     def on_select_group(self, event) -> None:
@@ -284,6 +307,52 @@ class App(tk.Tk):
             self._update_assign_button_state()
         except ValueError as e:
             messagebox.showerror("Error", str(e))
+
+    def save_groups(self) -> None:
+        """Guarda las fotos agrupadas en carpetas y crea un archivo de descripción para cada grupo."""
+        if not self.group_manager or not self.group_manager.groups or self.data_manager is None:
+            messagebox.showwarning("Atención", "No hay grupos para guardar o no se han cargado datos.")
+            return
+
+        groups_to_save = {name: recs for name, recs in self.group_manager.groups.items() if recs}
+        if not groups_to_save:
+            messagebox.showwarning("Atención", "No hay fotos asignadas a ningún grupo.")
+            return
+
+        dest_dir = filedialog.askdirectory(title="Seleccione la carpeta de destino para guardar los grupos")
+        if not dest_dir:
+            return
+
+        try:
+            for group_name, records in groups_to_save.items():
+                group_dir = os.path.join(dest_dir, group_name)
+                os.makedirs(group_dir, exist_ok=True)
+
+                # Crear un archivo de descripciones para este grupo
+                desc_file_path = os.path.join(group_dir, "descriptions.txt")
+                with open(desc_file_path, 'w', encoding='utf-8') as f:
+                    for record in records:
+                        # Copiar el archivo de imagen
+                        source_path = self.data_manager.image_paths.get(record.filename)
+                        if source_path and os.path.exists(source_path):
+                            dest_path = os.path.join(group_dir, record.filename)
+                            shutil.copy(source_path, dest_path)
+                        else:
+                            print(f"Advertencia: No se encontró el archivo de origen para {record.filename}")
+
+                        # Escribir la información en el archivo de texto
+                        f.write(f"--- {record.filename} ---\n")
+                        f.write(f"Descripción: {record.description}\n")
+                        f.write(f"Fecha: {record.taken_at}\n")
+                        if record.location:
+                            f.write(f"Ubicación: {record.location}\n")
+                        f.write("\n")
+
+            messagebox.showinfo("Éxito", f"Los grupos se han guardado correctamente en '{dest_dir}'"),
+        except Exception as e:
+            messagebox.showerror("Error al guardar", f"Ocurrió un error inesperado: {e}")
+
+
 
 
 def main() -> None:

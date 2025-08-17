@@ -364,6 +364,18 @@ def main() -> None:
 if __name__ == '__main__':
     main()
 
+def build_groups_model(group_manager, data_manager):
+    model = {}
+    for gname, records in (group_manager.groups or {}).items():
+        model[gname] = []
+        for r in records:
+            model[gname].append({
+                "path": data_manager.image_paths.get(r.filename, ""),
+                "filename": r.filename,
+                "description": r.description or "",
+                "taken_at": r.taken_at or "",
+            })
+    return model
 """
 Instrucciones para empaquetar en Windows
 --------------------------------------

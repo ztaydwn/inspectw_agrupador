@@ -471,7 +471,7 @@ class App(tk.Tk):
         load_button.pack(pady=10)
 
         # Listbox para fotos sin asignar
-        self.unassigned_list = tk.Listbox(self, width=40, exportselection=False)
+        self.unassigned_list = tk.Listbox(self, width=40, exportselection=False, selectmode=tk.EXTENDED)
         self.unassigned_list.pack(side=tk.LEFT, fill=tk.Y, padx=10)
         self.unassigned_list.bind('<<ListboxSelect>>', self.on_select_photo)
 
@@ -598,16 +598,16 @@ class App(tk.Tk):
             self.refresh_group_list()
 
     def assign_to_selected_group(self) -> None:
-        """Asigna la foto seleccionada al grupo seleccionado."""
+        """Asigna las fotos seleccionadas al grupo seleccionado."""
         if not self.group_manager:
             messagebox.showwarning("Atención", "Primero cargue un archivo ZIP.")
             return
-        # Obtener foto seleccionada
-        photo_sel = self.unassigned_list.curselection()
-        if not photo_sel:
-            messagebox.showinfo("Información", "Seleccione una foto de la lista de sin asignar.")
+        # Obtener fotos seleccionadas
+        photo_sel_indices = self.unassigned_list.curselection()
+        if not photo_sel_indices:
+            messagebox.showinfo("Información", "Seleccione una o más fotos de la lista de sin asignar.")
             return
-        record = self.group_manager.unassigned[photo_sel[0]]
+
         # Obtener grupo seleccionado
         group_sel = self.group_list.curselection()
         if not group_sel:
@@ -617,12 +617,16 @@ class App(tk.Tk):
         # Encontrar el último paréntesis para separar el nombre del contador
         last_paren = group_name_with_count.rfind(' (')
         if last_paren == -1:
-            # Esto no debería ocurrir si la lista se refresca correctamente
             messagebox.showerror("Error", "El formato del nombre del grupo es inválido.")
             return
         group_name = group_name_with_count[:last_paren]
+
         try:
-            self.group_manager.assign_to_group(record, group_name)
+            records_to_assign = [self.group_manager.unassigned[i] for i in photo_sel_indices]
+
+            for record in records_to_assign:
+                self.group_manager.assign_to_group(record, group_name)
+            
             self.refresh_unassigned_list()
             self.refresh_group_list()
             self._update_assign_button_state()

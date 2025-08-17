@@ -148,7 +148,7 @@ class App(tk.Tk):
         load_button.pack(pady=10)
 
         # Listbox para fotos sin asignar
-        self.unassigned_list = tk.Listbox(self, width=40)
+        self.unassigned_list = tk.Listbox(self, width=40, exportselection=False)
         self.unassigned_list.pack(side=tk.LEFT, fill=tk.Y, padx=10)
         self.unassigned_list.bind('<<ListboxSelect>>', self.on_select_photo)
 
@@ -159,7 +159,7 @@ class App(tk.Tk):
         self.desc_label.pack(side=tk.TOP, padx=10, pady=5)
 
         # Listbox para grupos
-        self.group_list = tk.Listbox(self, width=30)
+        self.group_list = tk.Listbox(self, width=30, exportselection=False)
         self.group_list.pack(side=tk.RIGHT, fill=tk.Y, padx=10)
         self.group_list.bind('<<ListboxSelect>>', self.on_select_group)
 

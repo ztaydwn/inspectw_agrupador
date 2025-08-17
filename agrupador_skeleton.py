@@ -133,7 +133,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Agrupador de fotos InspectW")
-        self.geometry("900x600")
+        self.state('zoomed')
 
         self.data_manager: Optional[DataManager] = None
         self.group_manager: Optional[GroupManager] = None

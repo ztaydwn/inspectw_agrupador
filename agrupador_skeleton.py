@@ -19,10 +19,27 @@ que añadas la lógica de agrupación y guardado según tus criterios.
 import os
 import zipfile
 import shutil
+import math
+import io
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
+
+# Importaciones para exportar a PowerPoint
+try:
+    from pptx import Presentation
+    from pptx.util import Inches, Pt
+    from pptx.enum.text import PP_ALIGN
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.dml.color import RGBColor
+except ImportError:
+    # Si python-pptx no está instalado, podemos continuar sin exportar a PPTX
+    Presentation = None  # type: ignore
+    PP_ALIGN = None  # type: ignore
+    Pt = None  # type: ignore
+    MSO_SHAPE = None  # type: ignore
+    RGBColor = None  # type: ignore
 
 try:
     # Pillow (PIL) es necesaria para mostrar archivos JPEG con Tkinter.
@@ -32,6 +49,285 @@ except ImportError:
     raise SystemExit(
         "No se encontró Pillow. Instálala ejecutando 'pip install pillow' antes de usar esta aplicación."
     )
+
+
+def build_groups_model(group_manager: 'GroupManager', data_manager: 'DataManager') -> Dict[str, List[Dict[str, str]]]:
+    """Convierte las agrupaciones en un modelo simple de diccionarios para exportación.
+
+    Args:
+        group_manager: Instancia de GroupManager con los grupos y registros.
+        data_manager: Instancia de DataManager para resolver rutas completas.
+
+    Returns:
+        Un diccionario {nombre_grupo: [ {path, filename, description, taken_at}, ... ] }
+    """
+    model: Dict[str, List[Dict[str, str]]] = {}
+    if not group_manager:
+        return model
+    for gname, records in group_manager.groups.items():
+        model[gname] = []
+        for r in records:
+            model[gname].append({
+                "path": data_manager.image_paths.get(r.filename, ""),
+                "filename": r.filename,
+                "description": r.description or "",
+                "taken_at": r.taken_at or "",
+                "location": r.location or "",
+            })
+    return model
+
+
+def export_groups_to_pptx(groups: Dict[str, List[Dict[str, str]]], output_pptx_path: str,
+                          cols: int = 3, rows: int = 2, max_px: int = 1600) -> None:
+    """
+    Crea un archivo PPTX básico (formato 16:9) con un título por grupo y mosaicos de fotos.
+
+    Este método mantiene la funcionalidad original de exportación en mosaico
+    (por defecto 3 columnas × 2 filas) para no romper compatibilidad con
+    versiones anteriores del programa. Cada diapositiva incluye un título con
+    el nombre del grupo y las fotos distribuidas uniformemente.
+
+    Args:
+        groups: diccionario de grupos generado por build_groups_model.
+        output_pptx_path: ruta del archivo .pptx que se va a crear.
+        cols: número de columnas por diapositiva.
+        rows: número de filas por diapositiva.
+        max_px: tamaño máximo de la imagen para redimensionar (píxeles).
+    """
+    if Presentation is None:
+        raise RuntimeError("python-pptx no está disponible. Instálalo con 'pip install python-pptx'.")
+    prs = Presentation()  # usa la plantilla predeterminada (16:9)
+    blank_layout = prs.slide_layouts[6]  # layout vacío
+    # Anchos y altos de la diapositiva en pulgadas
+    slide_w_in = prs.slide_width / 914400.0
+    slide_h_in = prs.slide_height / 914400.0
+    margin_in = 0.4
+    spacing_in = 0.2
+    cell_w_in = (slide_w_in - 2 * margin_in - (cols - 1) * spacing_in) / cols
+    cell_h_in = (slide_h_in - 2 * margin_in - (rows - 1) * spacing_in) / rows
+    for gname, items in groups.items():
+        # Diapositiva de título del grupo
+        title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+        title_slide.shapes.title.text = gname
+        try:
+            title_slide.placeholders[1].text = "Generado por Agrupador de fotos InspectW"
+        except Exception:
+            pass
+        per_slide = cols * rows
+        total = len(items)
+        pages = math.ceil(total / per_slide) if per_slide else 0
+        for page in range(pages):
+            slide = prs.slides.add_slide(blank_layout)
+            chunk = items[page * per_slide:(page + 1) * per_slide]
+            for idx, item in enumerate(chunk):
+                r = idx // cols
+                c = idx % cols
+                x = margin_in + c * (cell_w_in + spacing_in)
+                y = margin_in + r * (cell_h_in + spacing_in)
+                img_path = item.get("path")
+                if not img_path or not os.path.exists(img_path):
+                    continue
+                # Cargar y redimensionar la imagen preservando orientación
+                with Image.open(img_path) as im:
+                    from PIL import ImageOps
+                    im = ImageOps.exif_transpose(im)
+                    im.thumbnail((max_px, max_px), Image.LANCZOS)
+                    # Convert to RGB if image has alpha channel to avoid JPEG errors
+                    if im.mode in ("RGBA", "LA"):
+                        im = im.convert("RGB")
+                    buffer = io.BytesIO()
+                    im.save(buffer, format="JPEG", quality=80, optimize=True)
+                    buffer.seek(0)
+                # Altura para el pie de foto (reserva 0.35")
+                caption_h = 0.35
+                pic_h_in = max(0.1, cell_h_in - caption_h)
+                # Insertar la imagen
+                slide.shapes.add_picture(buffer, Inches(x), Inches(y), width=Inches(cell_w_in), height=Inches(pic_h_in))
+                # Pie de foto
+                caption_text = item.get("description", "").strip()
+                if item.get("taken_at"):
+                    caption_text += f" — {item['taken_at']}"
+                tx = slide.shapes.add_textbox(Inches(x), Inches(y + pic_h_in), Inches(cell_w_in), Inches(caption_h))
+                tf = tx.text_frame
+                tf.clear()
+                p0 = tf.paragraphs[0]
+                p0.text = caption_text
+                if PP_ALIGN is not None:
+                    p0.alignment = PP_ALIGN.CENTER
+                if Pt is not None and p0.runs:
+                    p0.runs[0].font.size = Pt(12)
+    prs.save(output_pptx_path)
+
+
+def export_groups_to_pptx_report(groups: Dict[str, List[Dict[str, str]]], output_pptx_path: str,
+                                max_px: int = 1600) -> None:
+    """
+    Crea un archivo PPTX en formato de informe siguiendo el diseño del PDF proporcionado.
+
+    Este formato utiliza una diapositiva vertical (A4) con dos grandes secciones: una
+    superior para mostrar hasta 12 fotos en una cuadrícula de 4 columnas × 3 filas, y
+    una inferior para enumerar la descripción y ubicación de cada foto. Si un grupo
+    tiene más de 12 elementos se crean nuevas diapositivas para ese grupo.
+
+    Args:
+        groups: diccionario {grupo: [items]} donde cada item contiene las claves
+            'path', 'description', 'taken_at' y 'location'.
+        output_pptx_path: ruta de salida del archivo .pptx.
+        max_px: resolución máxima en píxeles para las imágenes antes de incrustarlas.
+    """
+    if Presentation is None:
+        raise RuntimeError("python-pptx no está disponible. Instálalo con 'pip install python-pptx'.")
+
+    prs = Presentation()
+    # Definir tamaño de la diapositiva en A4 vertical (en pulgadas)
+    prs.slide_width = Inches(8.27)
+    prs.slide_height = Inches(11.69)
+    blank_layout = prs.slide_layouts[6]
+
+    # Definir distribución: 4 columnas, 3 filas de fotografías
+    cols = 4
+    rows = 3
+    # Márgenes y tamaños (en pulgadas)
+    margin_x = 0.4
+    margin_y_top = 1.2  # espacio superior para encabezados
+    margin_y_bottom = 0.4
+    enumerated_h = 2.5  # altura del área de descripciones y ubicaciones
+    spacing_x = 0.1
+    spacing_y = 0.1
+
+    slide_w_in = prs.slide_width / 914400.0
+    slide_h_in = prs.slide_height / 914400.0
+    # Área para fotografías
+    photo_area_h = slide_h_in - margin_y_top - enumerated_h - margin_y_bottom
+    cell_w = (slide_w_in - 2 * margin_x - (cols - 1) * spacing_x) / cols
+    cell_h = (photo_area_h - (rows - 1) * spacing_y) / rows
+
+    for gname, items in groups.items():
+        per_slide = cols * rows
+        total = len(items)
+        pages = math.ceil(total / per_slide) if per_slide else 0
+        for page in range(pages):
+            slide = prs.slides.add_slide(blank_layout)
+            # Encabezado con el nombre del grupo
+            title_box = slide.shapes.add_textbox(Inches(margin_x), Inches(0.3), Inches(slide_w_in - 2 * margin_x), Inches(0.5))
+            tf_title = title_box.text_frame
+            tf_title.clear()
+            p_title = tf_title.paragraphs[0]
+            p_title.text = f"Grupo: {gname}"
+            if Pt is not None and p_title.runs:
+                p_title.runs[0].font.size = Pt(20)
+            # Etiqueta “FOTOGRAFÍAS”: situada justo encima de la rejilla, para separar la cabecera del cuerpo
+            label_y = margin_y_top - 0.3
+            label_box = slide.shapes.add_textbox(Inches(margin_x), Inches(label_y), Inches(3), Inches(0.4))
+            tf_label = label_box.text_frame
+            tf_label.clear()
+            p_label = tf_label.paragraphs[0]
+            p_label.text = "FOTOGRAFÍAS:"
+            if Pt is not None and p_label.runs:
+                run_label = p_label.runs[0]
+                run_label.font.bold = True
+                run_label.font.size = Pt(12)
+
+            # Lote de fotos para esta diapositiva
+            chunk = items[page * per_slide:(page + 1) * per_slide]
+            # Insertar fotografías
+            for idx, item in enumerate(chunk):
+                r = idx // cols
+                c = idx % cols
+                x = margin_x + c * (cell_w + spacing_x)
+                y = margin_y_top + r * (cell_h + spacing_y)
+                img_path = item.get("path")
+                if not img_path or not os.path.exists(img_path):
+                    continue
+                with Image.open(img_path) as im:
+                    from PIL import ImageOps
+                    im = ImageOps.exif_transpose(im)
+                    im.thumbnail((max_px, max_px), Image.LANCZOS)
+                    # Convert to RGB if image has alpha channel to avoid JPEG errors
+                    if im.mode in ("RGBA", "LA"):
+                        im = im.convert("RGB")
+                    buffer = io.BytesIO()
+                    im.save(buffer, format="JPEG", quality=80, optimize=True)
+                    buffer.seek(0)
+                slide.shapes.add_picture(buffer, Inches(x), Inches(y), width=Inches(cell_w), height=Inches(cell_h))
+
+            # Área inferior para descripciones y ubicaciones
+            # Coordenadas de la sección
+            enum_y = slide_h_in - enumerated_h - margin_y_bottom
+            enum_x = margin_x
+            enum_w = slide_w_in - 2 * margin_x
+            # Cabecera de enumerados
+            header_h = 0.4
+            # Sección de texto
+            content_h = enumerated_h - header_h
+            # Dibujar cabecera con color gris
+            # Detalles: ocupa 70% del ancho; recomendaciones 30%
+            details_w = enum_w * 0.7
+            recom_w = enum_w - details_w
+            # Cabecera detalla
+            header_det = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(enum_x), Inches(enum_y), Inches(details_w), Inches(header_h)
+            )
+            header_det.fill.solid()
+            header_det.fill.fore_color.rgb = RGBColor.from_string("D9D9D9")
+            header_det.line.color.rgb = header_det.fill.fore_color.rgb
+            txt_hd = header_det.text_frame
+            txt_hd.text = "UBICACIÓN Y DETALLE:"
+            if Pt is not None and txt_hd.paragraphs[0].runs:
+                txt_hd.paragraphs[0].runs[0].font.bold = True
+
+            # Cabecera recomendaciones
+            header_rec = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(enum_x + details_w), Inches(enum_y), Inches(recom_w), Inches(header_h)
+            )
+            header_rec.fill.solid()
+            header_rec.fill.fore_color.rgb = RGBColor.from_string("D9D9D9")
+            header_rec.line.color.rgb = header_rec.fill.fore_color.rgb
+            txt_hr = header_rec.text_frame
+            txt_hr.text = "RECOMENDACIONES:"
+            if Pt is not None and txt_hr.paragraphs[0].runs:
+                txt_hr.paragraphs[0].runs[0].font.bold = True
+
+            # Cuerpo detalles
+            body_det = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(enum_x), Inches(enum_y + header_h), Inches(details_w), Inches(content_h)
+            )
+            body_det.fill.solid()
+            # color blanco
+            body_det.fill.fore_color.rgb = RGBColor.from_string("FFFFFF")
+            body_det.line.color.rgb = body_det.fill.fore_color.rgb
+            tf_det = body_det.text_frame
+            tf_det.clear()
+            # enumerar descripciones: cada entrada se coloca en un nuevo párrafo.  El párrafo inicial se deja en blanco
+            for idx, item in enumerate(chunk, start=1):
+                line = f"{idx}. {item.get('description', '').strip()}"
+                loc = item.get('location', '').strip()
+                if loc:
+                    line += f" — {loc}"
+                # Crear siempre un nuevo párrafo para evitar mezclar con el primer párrafo vacío
+                p = tf_det.add_paragraph()
+                p.text = line
+                p.level = 0
+                # Establecer tamaño de fuente y color legible
+                if Pt is not None and p.runs:
+                    run = p.runs[0]
+                    run.font.size = Pt(10)
+                    if RGBColor is not None:
+                        run.font.color.rgb = RGBColor(0, 0, 0)
+
+            # Cuerpo recomendaciones (vacío, color verde claro)
+            body_rec = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(enum_x + details_w), Inches(enum_y + header_h), Inches(recom_w), Inches(content_h)
+            )
+            body_rec.fill.solid()
+            body_rec.fill.fore_color.rgb = RGBColor.from_string("E2F0D9")
+            body_rec.line.color.rgb = body_rec.fill.fore_color.rgb
+
+    prs.save(output_pptx_path)
 
 
 @dataclass
@@ -202,12 +498,28 @@ class App(tk.Tk):
         save_button = tk.Button(self, text="Guardar grupos", command=self.save_groups)
         save_button.pack(pady=5)
 
+        # Botón para exportar a PowerPoint
+        export_pptx_button = tk.Button(self, text="Exportar a PPTX", command=self.export_pptx)
+        export_pptx_button.pack(pady=5)
+        # Botón para exportar informe con formato específico
+        export_report_button = tk.Button(self, text="Exportar informe", command=self.export_report_pptx)
+        export_report_button.pack(pady=5)
+
     def load_zip(self) -> None:
         """Abre un cuadro de diálogo para seleccionar un ZIP y carga sus contenidos."""
         zip_path = filedialog.askopenfilename(title="Seleccione archivo ZIP", filetypes=[('ZIP', '*.zip')])
         if not zip_path:
             return
         try:
+            # Limpiar el estado anterior de la interfaz y los datos
+            self.unassigned_list.delete(0, tk.END)
+            self.group_list.delete(0, tk.END)
+            if self.image_panel.image:
+                self.image_panel.configure(image='')
+                self.image_panel.image = None
+            self.desc_label.configure(text="Descripción:")
+            self.assign_button.config(state=tk.DISABLED)
+
             self.data_manager = DataManager(zip_path)
             self.data_manager.extract_zip()
             # Cargar imágenes en memoria
@@ -218,6 +530,7 @@ class App(tk.Tk):
 
             self.group_manager = GroupManager(self.data_manager.records)
             self.refresh_unassigned_list()
+            self.refresh_group_list()  # Asegura que la lista de grupos se actualice (estará vacía)
             messagebox.showinfo("Éxito", f"Se cargaron {len(self.data_manager.records)} registros.")
         except Exception as e:
             messagebox.showerror("Error", str(e))
@@ -299,7 +612,14 @@ class App(tk.Tk):
         if not group_sel:
             messagebox.showinfo("Información", "Seleccione un grupo en la lista de grupos.")
             return
-        group_name = self.group_list.get(group_sel[0]).split(' (')[0]
+        group_name_with_count = self.group_list.get(group_sel[0])
+        # Encontrar el último paréntesis para separar el nombre del contador
+        last_paren = group_name_with_count.rfind(' (')
+        if last_paren == -1:
+            # Esto no debería ocurrir si la lista se refresca correctamente
+            messagebox.showerror("Error", "El formato del nombre del grupo es inválido.")
+            return
+        group_name = group_name_with_count[:last_paren]
         try:
             self.group_manager.assign_to_group(record, group_name)
             self.refresh_unassigned_list()
@@ -327,7 +647,6 @@ class App(tk.Tk):
             for group_name, records in groups_to_save.items():
                 group_dir = os.path.join(dest_dir, group_name)
                 os.makedirs(group_dir, exist_ok=True)
-
                 # Crear un archivo de descripciones para este grupo
                 desc_file_path = os.path.join(group_dir, "descriptions.txt")
                 with open(desc_file_path, 'w', encoding='utf-8') as f:
@@ -339,7 +658,6 @@ class App(tk.Tk):
                             shutil.copy(source_path, dest_path)
                         else:
                             print(f"Advertencia: No se encontró el archivo de origen para {record.filename}")
-
                         # Escribir la información en el archivo de texto
                         f.write(f"--- {record.filename} ---\n")
                         f.write(f"Descripción: {record.description}\n")
@@ -347,10 +665,57 @@ class App(tk.Tk):
                         if record.location:
                             f.write(f"Ubicación: {record.location}\n")
                         f.write("\n")
-
-            messagebox.showinfo("Éxito", f"Los grupos se han guardado correctamente en '{dest_dir}'"),
+            messagebox.showinfo("Éxito", f"Los grupos se han guardado correctamente en '{dest_dir}'")
         except Exception as e:
             messagebox.showerror("Error al guardar", f"Ocurrió un error inesperado: {e}")
+
+    def export_pptx(self) -> None:
+        """Exporta las agrupaciones a un archivo PPTX usando python-pptx."""
+        if not self.group_manager or not self.data_manager:
+            messagebox.showwarning("Atención", "No hay datos cargados o grupos creados.")
+            return
+        # Construir modelo
+        groups_model = build_groups_model(self.group_manager, self.data_manager)
+        if not any(groups_model.values()):
+            messagebox.showwarning("Atención", "No hay fotos asignadas a ningún grupo.")
+            return
+        # Seleccionar destino
+        dest_path = filedialog.asksaveasfilename(
+            title="Guardar presentación PPTX",
+            defaultextension=".pptx",
+            filetypes=[("PowerPoint", "*.pptx")]
+        )
+        if not dest_path:
+            return
+        try:
+            export_groups_to_pptx(groups_model, dest_path)
+            messagebox.showinfo("Éxito", f"Presentación guardada en:\n{dest_path}")
+        except Exception as e:
+            messagebox.showerror("Error", f"Error al exportar a PPTX: {e}")
+
+    def export_report_pptx(self) -> None:
+        """Exporta los grupos al formato de informe basado en el PDF, con 12 fotos por hoja."""
+        if not self.group_manager or not self.data_manager:
+            messagebox.showwarning("Atención", "No hay datos cargados o grupos creados.")
+            return
+        # Construir modelo
+        groups_model = build_groups_model(self.group_manager, self.data_manager)
+        if not any(groups_model.values()):
+            messagebox.showwarning("Atención", "No hay fotos asignadas a ningún grupo.")
+            return
+        # Seleccionar destino
+        dest_path = filedialog.asksaveasfilename(
+            title="Guardar informe PPTX",
+            defaultextension=".pptx",
+            filetypes=[("PowerPoint", "*.pptx")]
+        )
+        if not dest_path:
+            return
+        try:
+            export_groups_to_pptx_report(groups_model, dest_path)
+            messagebox.showinfo("Éxito", f"Informe guardado en:\n{dest_path}")
+        except Exception as e:
+            messagebox.showerror("Error", f"Error al exportar el informe: {e}")
 
 
 
@@ -364,18 +729,6 @@ def main() -> None:
 if __name__ == '__main__':
     main()
 
-def build_groups_model(group_manager, data_manager):
-    model = {}
-    for gname, records in (group_manager.groups or {}).items():
-        model[gname] = []
-        for r in records:
-            model[gname].append({
-                "path": data_manager.image_paths.get(r.filename, ""),
-                "filename": r.filename,
-                "description": r.description or "",
-                "taken_at": r.taken_at or "",
-            })
-    return model
 """
 Instrucciones para empaquetar en Windows
 --------------------------------------

@@ -514,7 +514,8 @@ class App(tk.Tk):
             # Limpiar el estado anterior de la interfaz y los datos
             self.unassigned_list.delete(0, tk.END)
             self.group_list.delete(0, tk.END)
-            if self.image_panel.image:
+            # Limpiar la imagen de forma segura, comprobando si el atributo existe
+            if hasattr(self, 'image_panel') and hasattr(self.image_panel, 'image'):
                 self.image_panel.configure(image='')
                 self.image_panel.image = None
             self.desc_label.configure(text="Descripción:")
